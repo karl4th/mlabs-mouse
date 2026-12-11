@@ -26,6 +26,8 @@ fn usage() -> ! {
          --scroll-px N     trackpad pixels per wheel notch on macOS (default 12)\n\
          --invert-scroll   reverse scroll direction\n\
          --list            list serial ports and exit\n\
+         --follow-cursor   Windows: mirror the cursor, whatever moves it (also programs\n\
+         \x20                 using SetCursorPos); starts forwarding right away\n\
          --test            no capture: move the remote cursor in a square and click once\n\
          \n\
          Ctrl+Alt+M (Ctrl+Option+M on a Mac) switches the mouse, Ctrl+Alt+Q quits."
@@ -72,6 +74,7 @@ fn main() {
         speed: 1.0,
         scroll_px: 12.0,
         invert_scroll: false,
+        follow_cursor: false,
     };
     let mut test = false;
     let mut args = std::env::args().skip(1);
@@ -92,6 +95,7 @@ fn main() {
                     .unwrap_or_else(|| usage())
             }
             "--invert-scroll" => settings.invert_scroll = true,
+            "--follow-cursor" => settings.follow_cursor = true,
             "--list" => {
                 list_ports();
                 return;
@@ -206,6 +210,14 @@ fn main() {
     #[cfg(target_os = "macos")]
     eprintln!("Control+Option+click: same switch, works even without Input Monitoring");
     eprintln!("Ctrl+Alt+Q (Ctrl+Option+Q on a Mac): quit");
+    if settings.follow_cursor {
+        if !cfg!(windows) {
+            eprintln!("--follow-cursor is available on Windows only");
+            std::process::exit(2);
+        }
+        eprintln!("Follow-cursor mode: the remote cursor repeats every move of this cursor");
+        bridge.set_active(true);
+    }
     platform::run();
 }
 

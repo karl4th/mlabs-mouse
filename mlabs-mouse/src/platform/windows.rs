@@ -1,11 +1,16 @@
 //! Windows: low-level mouse and keyboard hooks. While forwarding, mouse events are blocked,
 //! so this PC's cursor stays where it was; motion is measured against that spot.
+//!
+//! With --follow-cursor nothing is blocked: the cursor position is polled ~1000 times a second
+//! and every change is sent, whatever moved it (the mouse, a trackpad, or a program calling
+//! SetCursorPos/SendInput). Clicks and the wheel are forwarded and still reach this PC.
 
 use crate::bridge::{BTN_BACK, BTN_FORWARD, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 use crate::BRIDGE;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicI32, Ordering};
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Media::timeBeginPeriod;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -75,6 +80,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     if !b.is_active() {
         return CallNextHookEx(null_mut(), code, wparam, lparam);
     }
+    let follow = b.settings.follow_cursor;
     let m = &*(lparam as *const MSLLHOOKSTRUCT);
     let xbit = || {
         if (m.mouseData >> 16) == 1 {
@@ -84,6 +90,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
         }
     };
     match wparam as u32 {
+        WM_MOUSEMOVE if follow => {} // the polling thread sends cursor motion
         WM_MOUSEMOVE => {
             // The event is blocked, so the cursor stays at the anchor and pt is where it
             // would have gone: the difference is the motion.
@@ -104,7 +111,31 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
         WM_MOUSEHWHEEL => b.on_scroll(0.0, hiword_signed(m.mouseData) as f64, WHEEL_DELTA),
         _ => {}
     }
+    if follow {
+        // Mirror mode: this PC keeps getting its clicks too.
+        return CallNextHookEx(null_mut(), code, wparam, lparam);
+    }
     1 // block: this PC must not react while the mouse is on the other computer
+}
+
+/// Sends every change of the cursor position, whatever caused it.
+fn follow_cursor_loop() {
+    unsafe { timeBeginPeriod(1) }; // 1 ms sleep resolution instead of ~15 ms
+    let mut last = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut last) };
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let mut p = POINT { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut p) } == 0 {
+            continue; // e.g. secure desktop (UAC, lock screen)
+        }
+        if p.x != last.x || p.y != last.y {
+            if let Some(b) = BRIDGE.get() {
+                b.on_move((p.x - last.x) as f64, (p.y - last.y) as f64);
+            }
+            last = p;
+        }
+    }
 }
 
 pub fn run() {
@@ -116,6 +147,9 @@ pub fn run() {
         if kb.is_null() || ms.is_null() {
             eprintln!("could not install the mouse/keyboard hooks");
             std::process::exit(1);
+        }
+        if BRIDGE.get().is_some_and(|b| b.settings.follow_cursor) {
+            std::thread::spawn(follow_cursor_loop);
         }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {}

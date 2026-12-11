@@ -77,6 +77,8 @@ pub struct Settings {
     pub scroll_px: f64,
     /// Reverse vertical and horizontal scroll direction.
     pub invert_scroll: bool,
+    /// Mirror the cursor position (any source) instead of capturing the mouse (Windows).
+    pub follow_cursor: bool,
 }
 
 struct State {
@@ -240,6 +242,7 @@ mod tests {
                 speed: 1.0,
                 scroll_px: 10.0,
                 invert_scroll: false,
+                follow_cursor: false,
             },
         );
         b.on_move(5.0, 5.0);
