@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ESP32_CORE: "esp32:esp32@4.0.0"
+  FQBN: "esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc"
+
+jobs:
+  host:
+    name: Host (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            bin: mlabs-mouse
+          - name: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            bin: mlabs-mouse
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: mlabs-mouse.exe
+    defaults:
+      run:
+        working-directory: mlabs-mouse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mlabs-mouse
+          key: ${{ matrix.target }}
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --release --target ${{ matrix.target }} -- -D warnings
+      - name: Test
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: cargo test --target ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p ../dist
+          ext=""; [[ "${{ matrix.bin }}" == *.exe ]] && ext=".exe"
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "../dist/mlabs-mouse-${{ matrix.name }}${ext}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-${{ matrix.name }}
+          path: dist/*
+
+  firmware:
+    name: Firmware (ESP32-S3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+          key: arduino-${{ env.ESP32_CORE }}
+      - name: Install ESP32 core
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install "$ESP32_CORE"
+      - name: Compile
+        run: arduino-cli compile --fqbn "$FQBN" --output-dir build BleMouse
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp build/BleMouse.ino.merged.bin dist/mlabs-mouse-firmware-esp32s3.bin
+          ls -l build dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: dist/*
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [host, firmware]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

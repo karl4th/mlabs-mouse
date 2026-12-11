@@ -1,0 +1,21 @@
+[package]
+name = "mlabs-mouse"
+version = "0.1.0"
+edition = "2021"
+description = "Forward this computer's mouse to another computer through an ESP32-S3 BLE mouse (M-Labs Mouse 1)"
+
+[dependencies]
+serialport = { version = "4", default-features = false }
+ctrlc = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_LibraryLoader",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
