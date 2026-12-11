@@ -32,6 +32,43 @@ pub fn encode(buttons: u8, dx: i16, dy: i16, wheel: i8, pan: i8) -> Packet {
     p
 }
 
+/// Merges queued packets into as few as possible: consecutive packets with the same buttons
+/// are summed, and a button change always starts a new packet so clicks keep their order.
+pub fn coalesce(packets: &[Packet]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9 * 4);
+    let mut cur: Option<(u8, i32, i32, i32, i32)> = None;
+    let flush = |out: &mut Vec<u8>, c: (u8, i32, i32, i32, i32)| {
+        out.extend_from_slice(&encode(c.0, c.1 as i16, c.2 as i16, c.3 as i8, c.4 as i8));
+    };
+    for p in packets {
+        let b = p[1];
+        let dx = i16::from_le_bytes([p[2], p[3]]) as i32;
+        let dy = i16::from_le_bytes([p[4], p[5]]) as i32;
+        let w = p[6] as i8 as i32;
+        let h = p[7] as i8 as i32;
+        cur = match cur {
+            Some(c)
+                if c.0 == b
+                    && (c.1 + dx).abs() <= 32767
+                    && (c.2 + dy).abs() <= 32767
+                    && (c.3 + w).abs() <= 127
+                    && (c.4 + h).abs() <= 127 =>
+            {
+                Some((b, c.1 + dx, c.2 + dy, c.3 + w, c.4 + h))
+            }
+            Some(c) => {
+                flush(&mut out, c);
+                Some((b, dx, dy, w, h))
+            }
+            None => Some((b, dx, dy, w, h)),
+        };
+    }
+    if let Some(c) = cur {
+        flush(&mut out, c);
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     /// Pointer speed multiplier.
@@ -176,6 +213,22 @@ mod tests {
         assert_eq!(p[6] as i8, 1);
         assert_eq!(p[7] as i8, -1);
         assert_eq!(p[1..8].iter().fold(0u8, |a, b| a ^ b), p[8]);
+    }
+
+    #[test]
+    fn coalesce_merges_motion_and_keeps_clicks() {
+        let ps = [
+            encode(0, 3, 1, 0, 0),
+            encode(0, 4, -2, 1, 0),
+            encode(BTN_LEFT, 0, 0, 0, 0),
+            encode(BTN_LEFT, 5, 5, 0, 0),
+            encode(0, 0, 0, 0, 0),
+        ];
+        let out = coalesce(&ps);
+        assert_eq!(out.len(), 27);
+        assert_eq!(&out[0..9], &encode(0, 7, -1, 1, 0));
+        assert_eq!(&out[9..18], &encode(BTN_LEFT, 5, 5, 0, 0));
+        assert_eq!(&out[18..27], &encode(0, 0, 0, 0, 0));
     }
 
     #[test]

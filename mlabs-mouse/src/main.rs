@@ -132,43 +132,50 @@ fn main() {
     };
     eprintln!("ESP32 on {port_name}");
 
-    // Reader: print the firmware's status lines ("# BLE connected" ...).
-    let mut reader = serial.try_clone().expect("clone serial port");
+    // One thread owns the port. On Windows a blocking read on a cloned handle stalls every
+    // write until the read times out, which made the remote cursor lag badly. Packets that
+    // queue up between writes are merged, so a 1000 Hz mouse never builds a backlog.
+    let (tx, rx) = channel::<Packet>();
+    let mut port = serial;
+    let _ = port.write_all(b"?");
     std::thread::spawn(move || {
-        let mut buf = [0u8; 256];
         let mut line = Vec::new();
+        let mut rbuf = [0u8; 256];
         loop {
-            match reader.read(&mut buf) {
-                Ok(n) => {
-                    for &c in &buf[..n] {
-                        if c == b'\n' {
-                            let s = String::from_utf8_lossy(&line);
-                            let s = s.trim();
-                            if !s.is_empty() {
-                                eprintln!("[esp32] {}", s.trim_start_matches("# "));
+            let first = match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(p) => Some(p),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            };
+            if let Some(p) = first {
+                let mut pending = vec![p];
+                pending.extend(rx.try_iter());
+                let out = bridge::coalesce(&pending);
+                if let Err(e) = port.write_all(&out) {
+                    eprintln!("lost the ESP32 ({e}), giving the mouse back and quitting");
+                    platform::release();
+                    std::process::exit(1);
+                }
+            }
+            // Status lines from the firmware ("# BLE connected" ...), read without blocking.
+            if let Ok(n) = port.bytes_to_read() {
+                if n > 0 {
+                    let n = (n as usize).min(rbuf.len());
+                    if let Ok(n) = port.read(&mut rbuf[..n]) {
+                        for &c in &rbuf[..n] {
+                            if c == b'\n' {
+                                let s = String::from_utf8_lossy(&line);
+                                let s = s.trim();
+                                if !s.is_empty() {
+                                    eprintln!("[esp32] {}", s.trim_start_matches("# "));
+                                }
+                                line.clear();
+                            } else if c != b'\r' {
+                                line.push(c);
                             }
-                            line.clear();
-                        } else if c != b'\r' {
-                            line.push(c);
                         }
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
-                Err(_) => std::thread::sleep(Duration::from_millis(200)),
-            }
-        }
-    });
-
-    // Writer: hooks must return fast, so all serial writes happen on this thread.
-    let (tx, rx) = channel::<Packet>();
-    let mut writer = serial;
-    let _ = writer.write_all(b"?");
-    std::thread::spawn(move || {
-        for p in rx {
-            if let Err(e) = writer.write_all(&p) {
-                eprintln!("lost the ESP32 ({e}), giving the mouse back and quitting");
-                platform::release();
-                std::process::exit(1);
             }
         }
     });
